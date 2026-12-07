@@ -3,6 +3,7 @@ Phone menu:  https://your-app.streamlit.app
 Dashboard:   https://your-app.streamlit.app/?view=dashboard"""
 import io
 import time
+import altair as alt
 import pandas as pd
 import qrcode
 import requests
@@ -21,7 +22,7 @@ def money(cents):
 
 
 def call(method, path, **kw):
-    # New AWS accounts can run only ~10 Lambdas at once; retry if AWS says "too busy" (429)
+    # New AWS accounts can run only 5 Lambdas at once; retry if AWS says "too busy" (429)
     for attempt in range(4):
         r = requests.request(method, API + path, timeout=5, **kw)
         if r.status_code not in (429, 503):
@@ -30,11 +31,17 @@ def call(method, path, **kw):
     return r
 
 
+@st.cache_data(ttl=2, show_spinner=False)
+def fetch_json(path):
+    # Shared by ALL visitors: 30 phones refreshing = 1 Lambda call every 2 seconds, not 30
+    r = call("GET", path)
+    r.raise_for_status()
+    return r.json()
+
+
 def api_get(path):
     try:
-        r = call("GET", path)
-        r.raise_for_status()
-        return r.json()
+        return fetch_json(path)
     except requests.RequestException:
         st.warning("Reconnecting to the bar…")
         return None
@@ -42,6 +49,11 @@ def api_get(path):
 
 # ---------------- phone menu ----------------
 def place(item):
+    now = time.time()
+    if now - st.session_state.get("last_order", 0) < 2:  # stop one person draining the bar
+        st.toast("Easy there, one drink at a time! 🍹")
+        return
+    st.session_state["last_order"] = now
     r = call("POST", "/order", json={
         "customer": st.session_state.get("name") or "Guest",
         "items": {item["item_id"]: 1}})
@@ -64,11 +76,11 @@ def live_menu():
             if i["stock"] > 0:
                 low = f"  ·  only {i['stock']} left!" if i["stock"] <= 3 else ""
                 if st.button(f"{i['name']}  ·  {money(i['price_cents'])}{low}",
-                             key=i["item_id"], use_container_width=True):
+                             key=i["item_id"], width="stretch"):
                     place(i)
             else:
                 st.button(f"🚫 {i['name']}  ·  86'd", key=i["item_id"],
-                          disabled=True, use_container_width=True)
+                          disabled=True, width="stretch")
 
 
 def menu_page():
@@ -94,7 +106,9 @@ def live_dashboard():
     left, right = st.columns([3, 2])
     with left:
         st.subheader("🏆 Top sellers")
-        st.bar_chart(menu.set_index("name")["sold"].sort_values(ascending=False))
+        st.altair_chart(alt.Chart(menu).mark_bar().encode(
+            x=alt.X("sold:Q", title="Sold"), y=alt.Y("name:N", sort="-x", title=None)),
+            width="stretch")
         st.subheader("📈 Orders per minute (last 15 min)")
         st.line_chart(pd.Series(d["per_minute"], index=range(-14, 1), name="orders"))
     with right:
