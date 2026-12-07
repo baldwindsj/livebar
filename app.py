@@ -1,6 +1,8 @@
 """Live Bar Streamlit app.
 Phone menu:  https://your-app.streamlit.app
-Dashboard:   https://your-app.streamlit.app/?view=dashboard"""
+Dashboard:   https://your-app.streamlit.app/?view=dashboard
+Bar screen:  https://your-app.streamlit.app/?view=bar
+Kitchen:     https://your-app.streamlit.app/?view=kitchen"""
 import io
 import time
 import altair as alt
@@ -14,7 +16,7 @@ APP_URL = st.secrets.get("APP_URL", "")
 VIEW = st.query_params.get("view", "menu")
 
 st.set_page_config(page_title="Live Bar", page_icon="🍹",
-                   layout="wide" if VIEW == "dashboard" else "centered")
+                   layout="wide" if VIEW in ("dashboard", "bar", "kitchen") else "centered")
 
 
 def money(cents):
@@ -132,6 +134,54 @@ def live_dashboard():
             st.caption("Last rejected: " + " | ".join(d["rejected"]["latest"]))
 
 
+# ---------------- kitchen / bar screens ----------------
+STATION_INFO = {"bar": ("🍸", "Bar"), "kitchen": ("🔥", "Kitchen")}
+
+
+def ago(sec):
+    return f"{sec}s ago" if sec < 60 else f"{sec // 60} min ago"
+
+
+@st.fragment(run_every=2)
+def live_tickets(station):
+    d = api_get(f"/tickets?station={station}")
+    if d is None:
+        return
+    bumped = st.session_state.setdefault("bumped", set())
+    tix = [t for t in d["open"] if t["order_id"] not in bumped]  # hide instantly after Done
+    oldest = tix[0]["age"] if tix else 0
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Open tickets", len(tix))
+    c2.metric("Oldest wait", ago(oldest) if tix else "—")
+    c3.metric("Done", d["done"] + len(bumped & {t["order_id"] for t in d["open"]}))
+    if not tix:
+        st.success("All caught up! 🎉")
+        return
+    cols = st.columns(3)
+    for n, t in enumerate(tix):
+        with cols[n % 3].container(border=True):
+            late = t["age"] >= 180  # a real kitchen display turns red after a few minutes
+            when = f":red[**{ago(t['age'])}**]" if late else ago(t["age"])
+            tag = " 🤖" if t["source"] == "sim" else ""
+            st.markdown(f"**{t['customer']}**{tag} · {when}")
+            for l in t["items"]:
+                st.markdown(f"### {l['qty']}× {l['name']}")
+            if st.button("✅ Done", key=f"done_{t['order_id']}", width="stretch"):
+                r = call("POST", "/bump", json={"order_id": t["order_id"], "station": station})
+                if r.ok:
+                    bumped.add(t["order_id"])
+                    st.rerun(scope="fragment")
+                else:
+                    st.toast("Couldn't mark it done, try again")
+
+
+def station_page(station):
+    icon, name = STATION_INFO[station]
+    st.title(f"{icon} {name} Tickets")
+    st.caption("Oldest orders first. Tap ✅ Done when an order is made.")
+    live_tickets(station)
+
+
 def dashboard_page():
     st.title("🍹 Live Bar — Manager Dashboard")
     with st.sidebar:
@@ -147,4 +197,9 @@ def dashboard_page():
     live_dashboard()
 
 
-dashboard_page() if VIEW == "dashboard" else menu_page()
+if VIEW == "dashboard":
+    dashboard_page()
+elif VIEW in STATION_INFO:
+    station_page(VIEW)
+else:
+    menu_page()
