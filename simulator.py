@@ -38,8 +38,12 @@ while args.count == 0 or sent < args.count:
         payload = {"customer": random.choice(NAMES), "source": "sim",
                    "items": {i: random.randint(1, 2) for i in picks}}
     data = payload if isinstance(payload, str) else json.dumps(payload)
-    r = requests.post(url + "/order", data=data, timeout=10,
-                      headers={"Content-Type": "application/json"})
+    for attempt in range(4):  # retry if AWS says "too busy" (429)
+        r = requests.post(url + "/order", data=data, timeout=10,
+                          headers={"Content-Type": "application/json"})
+        if r.status_code not in (429, 503):
+            break
+        time.sleep(0.3 * (attempt + 1))
     print(r.status_code, r.text)
     sent += 1
     time.sleep(1 / args.rate)
