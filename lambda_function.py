@@ -1,4 +1,4 @@
-import json, os, time, uuid, base64
+import json, os, re, time, uuid, base64
 from datetime import datetime, timezone
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
@@ -95,7 +95,8 @@ def place_order(raw):
               "price_cents": int(menu[i]["price_cents"])} for i, q in items.items()]
     total = sum(l["qty"] * l["price_cents"] for l in lines)
     oid = uuid.uuid4().hex[:8]
-    customer = str(order.get("customer") or "Guest")[:20]
+    # Names go on the projector: keep only letters, numbers, spaces and . ' -
+    customer = re.sub(r"[^\w .'\-]|_", "", str(order.get("customer") or ""))[:20].strip() or "Guest"
     source = "sim" if order.get("source") == "sim" else "phone"
     record = {"order_id": oid, "ts": now.isoformat(timespec="seconds"),
               "ts_epoch": int(now.timestamp()), "customer": customer, "source": source,
