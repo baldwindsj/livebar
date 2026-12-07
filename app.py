@@ -2,6 +2,7 @@
 Phone menu:  https://your-app.streamlit.app
 Dashboard:   https://your-app.streamlit.app/?view=dashboard"""
 import io
+import time
 import pandas as pd
 import qrcode
 import requests
@@ -19,9 +20,19 @@ def money(cents):
     return f"${int(cents) / 100:,.2f}"
 
 
+def call(method, path, **kw):
+    # New AWS accounts can run only ~10 Lambdas at once; retry if AWS says "too busy" (429)
+    for attempt in range(4):
+        r = requests.request(method, API + path, timeout=5, **kw)
+        if r.status_code not in (429, 503):
+            return r
+        time.sleep(0.3 * (attempt + 1))
+    return r
+
+
 def api_get(path):
     try:
-        r = requests.get(API + path, timeout=5)
+        r = call("GET", path)
         r.raise_for_status()
         return r.json()
     except requests.RequestException:
@@ -31,7 +42,7 @@ def api_get(path):
 
 # ---------------- phone menu ----------------
 def place(item):
-    r = requests.post(API + "/order", timeout=5, json={
+    r = call("POST", "/order", json={
         "customer": st.session_state.get("name") or "Guest",
         "items": {item["item_id"]: 1}})
     if r.status_code == 200:
