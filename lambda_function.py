@@ -22,6 +22,11 @@ MENU = {
     "special":("Last Call Special",  "Specials",  1500,  4),
 }
 
+# Which screen makes which category: food goes to the kitchen, everything else to the bar
+STATIONS = ("bar", "kitchen")
+def station_of(category):
+    return "kitchen" if category == "Food" else "bar"
+
 ddb = boto3.client("dynamodb")
 s3 = boto3.client("s3")
 _deser = TypeDeserializer()
@@ -39,6 +44,11 @@ def lambda_handler(event, context):
             return place_order(body_of(event))
         if method == "POST" and path == "/reset":
             return reset(body_of(event))
+        if method == "GET" and path == "/tickets":
+            station = (event.get("queryStringParameters") or {}).get("station")
+            return reply(200, tickets(station)) if station in STATIONS else reply(400, {"error": "bad station"})
+        if method == "POST" and path == "/bump":
+            return bump(body_of(event))
         return reply(404, {"error": "not found"})
     except Exception as e:
         print("ERROR", repr(e))
@@ -173,6 +183,47 @@ def rejected_info():
     latest = [json.loads(s3.get_object(Bucket=BUCKET, Key=o["Key"])["Body"].read())["reason"]
               for o in objs[:3]]
     return {"count": r.get("KeyCount", 0), "latest": latest}
+
+
+# ---------- kitchen / bar screens ----------
+def tickets(station):
+    # Fan-out: one order stream, each station only sees its own items
+    cat = {m["item_id"]: m["category"] for m in get_menu()}
+    now = int(time.time())
+    open_t, done = [], 0
+    for o in scan_all(ORDERS_TABLE):
+        lines = [l for l in json.loads(o["items_json"])
+                 if station_of(cat.get(l["item_id"])) == station]
+        if not lines:
+            continue
+        if f"done_{station}" in o:
+            done += 1
+            continue
+        open_t.append({"order_id": o["order_id"], "customer": o["customer"],
+                       "source": o.get("source", "phone"), "age": now - int(o["ts_epoch"]),
+                       "items": [{"qty": l["qty"], "name": l["name"]} for l in lines]})
+    open_t.sort(key=lambda t: -t["age"])  # oldest first
+    return {"station": station, "open": open_t, "done": done}
+
+
+def bump(raw):
+    try:
+        b = json.loads(raw)
+        oid, station = str(b["order_id"]), b["station"]
+    except (ValueError, KeyError, TypeError):
+        return reply(400, {"error": "bad request"})
+    if station not in STATIONS:
+        return reply(400, {"error": "bad station"})
+    try:
+        ddb.update_item(TableName=ORDERS_TABLE, Key={"order_id": {"S": oid}},
+                        UpdateExpression=f"SET done_{station} = :t",
+                        ConditionExpression="attribute_exists(order_id)",
+                        ExpressionAttributeValues={":t": {"N": str(int(time.time()))}})
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return reply(404, {"error": "no such order"})
+        raise
+    return reply(200, {"ok": True})
 
 
 # ---------- reset ----------
